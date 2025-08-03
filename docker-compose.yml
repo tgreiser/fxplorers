@@ -1,0 +1,77 @@
+version: '3.8'
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: fxplorers-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpassword}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-fxplorers}
+      MYSQL_USER: ${MYSQL_USER:-fxplorers}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-fxplorers}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./init-db:/docker-entrypoint-initdb.d
+    networks:
+      - fxplorers-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      timeout: 20s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    container_name: fxplorers-api
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      DATABASE_HOST: mysql
+      DATABASE_PORT: 3306
+      DATABASE_NAME: ${MYSQL_DATABASE:-fxplorers}
+      DATABASE_USER: ${MYSQL_USER:-fxplorers}
+      DATABASE_PASSWORD: ${MYSQL_PASSWORD:-fxplorers}
+      API_PORT: 3000
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - fxplorers-network
+    volumes:
+      - ./logs:/app/logs
+
+  ingestion:
+    build:
+      context: .
+      dockerfile: Dockerfile.ingestion
+    container_name: fxplorers-ingestion
+    restart: unless-stopped
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      DATABASE_HOST: mysql
+      DATABASE_PORT: 3306
+      DATABASE_NAME: ${MYSQL_DATABASE:-fxplorers}
+      DATABASE_USER: ${MYSQL_USER:-fxplorers}
+      DATABASE_PASSWORD: ${MYSQL_PASSWORD:-fxplorers}
+      RPC_URL: ${RPC_URL:-https://mainnet.base.org}
+      INGESTION_INTERVAL: ${INGESTION_INTERVAL:-900000}  # 15 minutes in ms
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - fxplorers-network
+    volumes:
+      - ./logs:/app/logs
+
+volumes:
+  mysql_data:
+
+networks:
+  fxplorers-network:
+    driver: bridge

@@ -1,0 +1,17 @@
+{
+    "name": "fxplorers-api",
+    "private": true,
+    "type": "module",
+    "scripts": {
+      "build": "tsc",
+      "start": "node dist/index.js",
+      "dev": "tsc && node dist/index.js"
+    },
+    "dependencies": {
+      "typescript": "^5.8.3",
+      "fastify": "^5.0.0"
+    },
+    "devDependencies": {
+      "@types/node": "^22.10.2"
+    }
+  }

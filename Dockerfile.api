@@ -1,0 +1,42 @@
+# Multi-stage build for API + Frontend
+FROM node:18-alpine AS frontend-build
+
+WORKDIR /app/frontend
+
+# Copy frontend package files
+COPY frontend/package*.json ./
+RUN npm ci --only=production
+
+# Copy frontend source and build
+COPY frontend/ ./
+RUN npm run build
+
+# API stage
+FROM node:18-alpine
+
+WORKDIR /app
+
+# Install dependencies
+COPY api/package*.json ./
+RUN npm ci --omit=dev && npm cache clean --force
+
+# Copy API source
+COPY api/ ./
+
+# Copy built frontend files to be served by API
+COPY --from=frontend-build /app/frontend/dist ./public
+
+# Create logs directory
+RUN mkdir -p logs
+
+# Create non-root user
+RUN addgroup -g 1001 -S nodejs && \
+    adduser -S nodejs -u 1001
+
+# Change ownership
+RUN chown -R nodejs:nodejs /app
+USER nodejs
+
+EXPOSE 3000
+
+CMD ["npm", "start"]
