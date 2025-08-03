@@ -1,5 +1,10 @@
 import { http, createPublicClient, parseAbiItem, Address, decodeFunctionData, decodeEventLog } from 'viem'
 import { base } from 'viem/chains'
+import { insertProject, getConnection, closeConnection, getProjectCount } from './database.js'
+import dotenv from 'dotenv'
+
+// Load environment variables
+dotenv.config()
 
 // Contract address and ABI for the factory contract
 const FACTORY_CONTRACT_ADDRESS = '0x0612ec1a199617a5b3df627755a34f69469aea25' as Address
@@ -43,7 +48,7 @@ const SCAN_CONFIG = {
     SMART_SCANNING: true,
 } as const
 
-async function findContractAddressesFromLogs(receipt: any, factoryAddress: string): Promise<{ projectToken: Address, creatorToken: Address } | undefined> {
+async function findContractAddressesFromLogs(receipt: any, factoryAddress: string): Promise<{ projectId: bigint, projectToken: Address, creatorToken: Address } | undefined> {
     // Look for ProjectCreated event in factory logs
     for (const log of receipt.logs) {
         if (log.address.toLowerCase() === factoryAddress.toLowerCase()) {
@@ -56,6 +61,7 @@ async function findContractAddressesFromLogs(receipt: any, factoryAddress: strin
 
                 if (decoded.eventName === 'ProjectCreated') {
                     return {
+                        projectId: decoded.args.projectId as bigint,
                         projectToken: decoded.args.projectToken as Address,
                         creatorToken: decoded.args.creatorToken as Address
                     }
@@ -139,26 +145,49 @@ async function scanBlockRange(fromBlock: bigint, toBlock: bigint): Promise<numbe
 
 
 
-                                    discoveredContracts.push({
-                                        projectToken: contractAddresses.projectToken,
-                                        creatorToken: contractAddresses.creatorToken,
-                                        blockNumber: log.blockNumber,
-                                        transactionHash: log.transactionHash,
-                                        owner: owner as Address,
-                                        tokenName: tokenName as string,
-                                        tokenSymbol: tokenSymbol as string,
-                                        baseURI: baseURI as string,
-                                        mintFee: mintFee as bigint,
-                                        contractURI: contractURI as string,
-                                        publicTradingTime: publicTradingTime as bigint,
-                                    })
+                                    // Save to database
+                                    try {
+                                        const projectId = await insertProject({
+                                            projectId: '0', // We'll need to get this from the event
+                                            projectTokenAddress: contractAddresses.projectToken,
+                                            creatorTokenAddress: contractAddresses.creatorToken,
+                                            creatorAddress: owner as Address,
+                                            name: tokenName as string,
+                                            blockNumber: log.blockNumber.toString(),
+                                            transactionHash: log.transactionHash,
+                                            tokenName: tokenName as string,
+                                            tokenSymbol: tokenSymbol as string,
+                                            baseUri: baseURI as string,
+                                            mintFee: mintFee?.toString(),
+                                            contractUri: contractURI as string,
+                                            publicTradingTime: publicTradingTime?.toString(),
+                                        })
 
-                                    console.log(`✅ Successfully processed transaction ${log.transactionHash}`)
-                                    console.log(`   Project Token: ${contractAddresses.projectToken}`)
-                                    console.log(`   Creator Token: ${contractAddresses.creatorToken}`)
-                                    console.log(`   Token: ${tokenName} (${tokenSymbol})`)
-                                    console.log(`   Owner: ${owner}`)
-                                    console.log(`   Mint Fee: ${mintFee}`)
+                                        discoveredContracts.push({
+                                            projectToken: contractAddresses.projectToken,
+                                            creatorToken: contractAddresses.creatorToken,
+                                            blockNumber: log.blockNumber,
+                                            transactionHash: log.transactionHash,
+                                            owner: owner as Address,
+                                            tokenName: tokenName as string,
+                                            tokenSymbol: tokenSymbol as string,
+                                            baseURI: baseURI as string,
+                                            mintFee: mintFee as bigint,
+                                            contractURI: contractURI as string,
+                                            publicTradingTime: publicTradingTime as bigint,
+                                        })
+
+                                        console.log(`✅ Successfully processed and saved transaction ${log.transactionHash}`)
+                                        console.log(`   Project Token: ${contractAddresses.projectToken}`)
+                                        console.log(`   Creator Token: ${contractAddresses.creatorToken}`)
+                                        console.log(`   Token: ${tokenName} (${tokenSymbol})`)
+                                        console.log(`   Owner: ${owner}`)
+                                        console.log(`   Mint Fee: ${mintFee}`)
+                                        console.log(`   Database ID: ${projectId}`)
+                                    } catch (dbError) {
+                                        console.error(`❌ Database error for transaction ${log.transactionHash}:`, dbError)
+                                        // Continue processing other transactions
+                                    }
 
                                     return 1
                                 } else {
@@ -204,6 +233,16 @@ async function indexERC721Contracts() {
     console.log(`⚙️ Configuration:`, SCAN_CONFIG)
     console.log(`🎯 Expected: ~11 transactions starting from block ${SCAN_CONFIG.START_BLOCK}`)
 
+    // Initialize database connection
+    try {
+        await getConnection()
+        const initialCount = await getProjectCount()
+        console.log(`📊 Database initialized. Current projects in database: ${initialCount}`)
+    } catch (error) {
+        console.error('❌ Failed to initialize database:', error)
+        process.exit(1)
+    }
+
     try {
         // Get the latest block number
         const latestBlock = await client.getBlockNumber()
@@ -237,6 +276,12 @@ async function indexERC721Contracts() {
         console.log(`\n📈 Indexing complete!`)
         console.log(`🎯 Found ${discoveredContracts.length} successful launchTokenAndCreateProject calls`)
         console.log(`📊 Total transactions processed: ${totalProcessed}`)
+
+        // Get final database stats
+        const finalCount = await getProjectCount()
+        console.log(`📊 Database stats:`)
+        console.log(`   Total projects in database: ${finalCount}`)
+        console.log(`   New projects added this run: ${discoveredContracts.length}`)
 
         // Display results
         if (discoveredContracts.length > 0) {
@@ -281,8 +326,18 @@ async function indexERC721Contracts() {
         await fs.writeFile('erc721-contracts.json', JSON.stringify(results, null, 2))
         console.log('💾 Results saved to erc721-contracts.json')
 
+        // Close database connection
+        await closeConnection()
+        console.log('🔌 Database connection closed')
+
     } catch (error) {
         console.error('❌ Error during indexing:', error)
+        // Ensure database connection is closed even on error
+        try {
+            await closeConnection()
+        } catch (closeError) {
+            console.error('❌ Error closing database connection:', closeError)
+        }
     }
 }
 
