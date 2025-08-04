@@ -6,17 +6,18 @@ let pool: mysql.Pool | null = null
 
 export function getDatabaseConfig(): DatabaseConfig {
   return {
-    host: process.env.DATABASE_HOST || 'localhost',
-    port: parseInt(process.env.DATABASE_PORT || '3306'),
-    database: process.env.DATABASE_NAME || 'fxplorers',
-    user: process.env.DATABASE_USER || 'fxplorers',
-    password: process.env.DATABASE_PASSWORD || 'fxplorers',
+    host: process.env.MYSQL_HOST || 'localhost',
+    port: parseInt(process.env.MYSQL_PORT || '3306'),
+    database: process.env.MYSQL_DATABASE || 'fxplorers',
+    user: process.env.MYSQL_USER || 'fxplorers',
+    password: process.env.MYSQL_PASSWORD || 'fxplorers',
   }
 }
 
 export async function getConnection(): Promise<mysql.Pool> {
   if (!pool) {
     const config = getDatabaseConfig()
+    console.log(config)
     
     pool = mysql.createPool({
       host: config.host,
@@ -27,8 +28,6 @@ export async function getConnection(): Promise<mysql.Pool> {
       waitForConnections: true,
       connectionLimit: 10,
       queueLimit: 0,
-      acquireTimeout: 60000,
-      timeout: 60000,
     })
 
     // Test the connection
@@ -55,7 +54,7 @@ export async function closeConnection(): Promise<void> {
 
 // Helper function to insert a project
 export async function insertProject(projectData: {
-  projectId: string
+  projectId: bigint
   projectTokenAddress: string
   creatorTokenAddress: string
   creatorAddress: string

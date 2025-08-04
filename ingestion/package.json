@@ -4,8 +4,8 @@
     "type": "module",
     "scripts": {
       "build": "tsc",
-      "start": "node dist/index.js",
-      "dev": "tsc && node dist/index.js"
+      "start": "node dist/ingestion/src/fxhash-indexer.js",
+      "dev": "tsc && node dist/ingestion/src/fxhash-indexer.js"
     },
     "dependencies": {
       "typescript": "^5.8.3",

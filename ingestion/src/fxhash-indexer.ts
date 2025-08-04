@@ -60,6 +60,7 @@ async function findContractAddressesFromLogs(receipt: any, factoryAddress: strin
                 })
 
                 if (decoded.eventName === 'ProjectCreated') {
+                    console.log('Decoded event:', decoded)
                     return {
                         projectId: decoded.args.projectId as bigint,
                         projectToken: decoded.args.projectToken as Address,
@@ -143,12 +144,10 @@ async function scanBlockRange(fromBlock: bigint, toBlock: bigint): Promise<numbe
                                     const args = decoded.args
                                     const [tokenName, tokenSymbol, owner, baseURI, , , , mintFee, contractURI, publicTradingTime] = args
 
-
-
                                     // Save to database
                                     try {
                                         const projectId = await insertProject({
-                                            projectId: '0', // We'll need to get this from the event
+                                            projectId: contractAddresses.projectId,
                                             projectTokenAddress: contractAddresses.projectToken,
                                             creatorTokenAddress: contractAddresses.creatorToken,
                                             creatorAddress: owner as Address,
@@ -282,49 +281,6 @@ async function indexERC721Contracts() {
         console.log(`📊 Database stats:`)
         console.log(`   Total projects in database: ${finalCount}`)
         console.log(`   New projects added this run: ${discoveredContracts.length}`)
-
-        // Display results
-        if (discoveredContracts.length > 0) {
-            console.log('\n📋 Discovered contracts:')
-            discoveredContracts.forEach((contract, index) => {
-                console.log(`${index + 1}. Project Token: ${contract.projectToken}`)
-                console.log(`   Token: ${contract.tokenName} (${contract.tokenSymbol})`)
-                if (contract.mintFee) {
-                    const multiplier = 10n ** 18n
-                    const mintFeeEth = Number(contract.mintFee) / Number(multiplier)
-                    console.log(`   Mint Fee: ${mintFeeEth} ETH`)
-                }
-                console.log('')
-            })
-        }
-
-        // Save results to file
-        const fs = await import('fs/promises')
-
-        // Convert BigInt values to strings for JSON serialization
-        const serializableContracts = discoveredContracts.map(contract => ({
-            ...contract,
-            blockNumber: contract.blockNumber.toString(),
-            mintFee: contract.mintFee?.toString(),
-            publicTradingTime: contract.publicTradingTime?.toString(),
-        }))
-
-        const results = {
-            factoryContract: FACTORY_CONTRACT_ADDRESS,
-            chain: base.name,
-            chainId: base.id,
-            totalFound: discoveredContracts.length,
-            contracts: serializableContracts,
-            scanConfig: {
-                ...SCAN_CONFIG,
-                BATCH_SIZE: SCAN_CONFIG.BATCH_SIZE.toString(),
-                START_BLOCK: SCAN_CONFIG.START_BLOCK.toString(),
-            },
-            indexedAt: new Date().toISOString()
-        }
-
-        await fs.writeFile('erc721-contracts.json', JSON.stringify(results, null, 2))
-        console.log('💾 Results saved to erc721-contracts.json')
 
         // Close database connection
         await closeConnection()

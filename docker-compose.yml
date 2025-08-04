@@ -9,7 +9,7 @@ services:
       MYSQL_USER: ${MYSQL_USER:-fxplorers}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:-fxplorers}
     ports:
-      - "3306:3306"
+      - "3309:3306" # internal 3306, external 3309
     volumes:
       - mysql_data:/var/lib/mysql
       - ./init-db:/docker-entrypoint-initdb.d
@@ -31,7 +31,7 @@ services:
     environment:
       NODE_ENV: ${NODE_ENV:-production}
       DATABASE_HOST: mysql
-      DATABASE_PORT: 3306
+      DATABASE_PORT: 3309
       DATABASE_NAME: ${MYSQL_DATABASE:-fxplorers}
       DATABASE_USER: ${MYSQL_USER:-fxplorers}
       DATABASE_PASSWORD: ${MYSQL_PASSWORD:-fxplorers}
@@ -53,7 +53,7 @@ services:
     environment:
       NODE_ENV: ${NODE_ENV:-production}
       DATABASE_HOST: mysql
-      DATABASE_PORT: 3306
+      DATABASE_PORT: 3309
       DATABASE_NAME: ${MYSQL_DATABASE:-fxplorers}
       DATABASE_USER: ${MYSQL_USER:-fxplorers}
       DATABASE_PASSWORD: ${MYSQL_PASSWORD:-fxplorers}
