@@ -6,6 +6,10 @@ import dotenv from 'dotenv'
 // Load environment variables
 dotenv.config()
 
+// Parse CLI argument for project_id
+const projectIdArg = process.argv.find(arg => arg.startsWith('--project-id='));
+const projectIdFilter = projectIdArg ? projectIdArg.split('=')[1] : undefined;
+
 // Events we want to track
 const TOKEN_EVOLVED_EVENT = parseAbiItem('event TokenEvolved(address indexed owner, uint256 indexed parentId, uint256 indexed newTokenId)')
 const TOKEN_REGENERATED_EVENT = parseAbiItem('event TokenRegenerated(address indexed minter, uint256 indexed oldTokenId, uint256 indexed newTokenId)')
@@ -55,8 +59,21 @@ async function getProjectContracts(): Promise<Array<{address: Address, startBloc
     const pool = await getConnection()
     
     try {
-        const [rows] = await pool.execute('SELECT project_token_address, block_number FROM projects ORDER BY block_number ASC')
+        let query = 'SELECT project_token_address, block_number FROM projects';
+        let params: any[] = [];
+        
+        if (projectIdFilter) {
+            query += ' WHERE project_id = ?';
+            params.push(projectIdFilter);
+        }
+        
+        query += ' ORDER BY block_number ASC';
+        const [rows] = await pool.execute(query, params);
         const result = rows as any[]
+        
+        if (projectIdFilter) {
+            console.log(`🔎 Filtering for project_id: ${projectIdFilter}`);
+        }
         
         console.log(`📋 Found ${result.length} projects in database:`)
         result.forEach((row, index) => {
@@ -149,13 +166,9 @@ async function scanContractEvents(contractAddress: Address, fromBlock: bigint, t
                     const eventSignature = log.topics[0]
                     let functionName = ''
 
-                    console.log(`🔍 Event signature: ${eventSignature} for contract ${contractAddress}`)
-                    console.log(`🔍 Transaction hash: ${log.transactionHash}`)
-                    console.log(`🔍 Event topics: ${log.topics.join(', ')}`)
-
                     // Map event signatures to function names
                     // TokenEvolved event indicates evolve/evolveWithEveryone was called
-                    if (eventSignature === '0x80063489') {
+                    if (eventSignature === '0xfbc4e9a0') {
                         functionName = 'evolve' // or evolveWithEveryone - we'll determine from the transaction
                     }
                     // TokenRegenerated event indicates regenerate was called
@@ -178,6 +191,41 @@ async function scanContractEvents(contractAddress: Address, fromBlock: bigint, t
                     // Custom batchMint event signature we discovered
                     else if (eventSignature === '0xee54cd279bede6cac79e08069d8021b5159ab3141574127e06d78822ba8a8355') {
                         functionName = 'batchMint'
+                    }
+                    // Execute function event signature (single token mint)
+                    else if (eventSignature === '0x03ec14d75c910d763ab7c70a90a965e1a1943a4b5c9c869c67bb221f37b1a2ae') {
+                        functionName = 'execute'
+                    }
+                    // Unknown event signature - let's log it for debugging
+                    else {
+                        console.log(`🔍 Unknown event signature: ${eventSignature}`)
+                        console.log(`🔍 Transaction hash: ${log.transactionHash}`)
+                        console.log(`🔍 Contract: ${contractAddress}`)
+                        console.log(`🔍 All topics: ${log.topics.join(', ')}`)
+                        
+                        // Try to decode the transaction input to see what function was called
+                        try {
+                            const functionSignature = tx.input.slice(0, 10)
+                            console.log(`🔍 Function signature: ${functionSignature}`)
+                            
+                            // Check if this is evolveWithEveryone (0xd5e31ee7)
+                            if (functionSignature === '0xd5e31ee7') {
+                                console.log(`🎯 Found evolveWithEveryone function call!`)
+                                functionName = 'evolveWithEveryone'
+                            }
+                            // Check if this is execute (0xe9ae5c53)
+                            else if (functionSignature === '0xe9ae5c53') {
+                                console.log(`🎯 Found execute function call!`)
+                                functionName = 'execute'
+                            }
+                            // Check if this is lockMetadata (0x4bc9444c)
+                            else if (functionSignature === '0x4bc9444c') {
+                                console.log(`🎯 Found lockMetadata function call!`)
+                                functionName = 'lockMetadata'
+                            }
+                        } catch (e) {
+                            console.log(`⚠️ Could not decode function signature:`, e)
+                        }
                     }
 
                     if (!functionName) {
@@ -213,7 +261,8 @@ async function scanContractEvents(contractAddress: Address, fromBlock: bigint, t
                             switch (functionName) {
                                 case 'evolve':
                                 case 'evolveWithEveryone':
-                                    // TokenEvolved: owner, parentId, newTokenId
+                                    // For evolveWithEveryone, we might need to look at the transaction input
+                                    // or find the TokenEvolved event in the receipt
                                     if (log.topics.length >= 4) {
                                         eventData.parentId = BigInt(log.topics[2]).toString()
                                         eventData.newTokenId = BigInt(log.topics[3]).toString()
@@ -232,6 +281,13 @@ async function scanContractEvents(contractAddress: Address, fromBlock: bigint, t
                                         eventData.tokenId = BigInt(log.topics[2]).toString()
                                     }
                                     break
+                                case 'lockMetadata':
+                                    // MetadataLocked: tokenId, owner, locked
+                                    if (log.topics.length >= 3) {
+                                        eventData.tokenId = BigInt(log.topics[1]).toString() // tokenId is indexed topic 1
+                                        eventData.permission = log.topics[3] === '0x0000000000000000000000000000000000000000000000000000000000000001' ? 1 : 0 // Assuming 1 for true, 0 for false
+                                    }
+                                    break
                                 case 'batchMint':
                                     // For batchMint, we need to look for SeedFulfilled events
                                     console.log(`📊 BatchMint event data: ${log.data}`)
@@ -239,8 +295,8 @@ async function scanContractEvents(contractAddress: Address, fromBlock: bigint, t
                             }
                         }
 
-                        // For batchMint, we need to look for SeedFulfilled events to get token IDs
-                        if (functionName === 'batchMint') {
+                        // For batchMint and execute, we need to look for SeedFulfilled events to get token IDs
+                        if (functionName === 'batchMint' || functionName === 'execute') {
                             const seedFulfilledTokenIds: string[] = []
                             
                             // Look for SeedFulfilled events in the transaction receipt
@@ -265,9 +321,9 @@ async function scanContractEvents(contractAddress: Address, fromBlock: bigint, t
                                 }
                             }
                             
-                            // Create a separate record for each token in the batch
+                            // Create a separate record for each token in the batch/execute
                             if (seedFulfilledTokenIds.length > 0) {
-                                console.log(`📊 Creating ${seedFulfilledTokenIds.length} records for batchMint`)
+                                console.log(`📊 Creating ${seedFulfilledTokenIds.length} records for ${functionName}`)
                                 
                                 for (const tokenId of seedFulfilledTokenIds) {
                                     const tokenEventData = {
@@ -299,7 +355,7 @@ async function scanContractEvents(contractAddress: Address, fromBlock: bigint, t
                                 
                                 return seedFulfilledTokenIds.length
                             } else {
-                                console.log(`⚠️ No SeedFulfilled events found for batchMint`)
+                                console.log(`⚠️ No SeedFulfilled events found for ${functionName}`)
                                 return 0
                             }
                         } else {
@@ -448,12 +504,6 @@ async function indexContractEvents() {
         // Get the latest block number
         const latestBlock = await client.getBlockNumber()
         console.log(`📦 Latest block: ${latestBlock}`)
-
-        // Use the known starting block
-        const startBlock = SCAN_CONFIG.START_BLOCK
-
-        console.log(`🚀 Starting scan from block ${startBlock} to ${latestBlock}`)
-        console.log(`📊 Total blocks to scan: ${latestBlock - startBlock}`)
 
         let totalProcessed = 0
 

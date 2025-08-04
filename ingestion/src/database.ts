@@ -193,7 +193,6 @@ export async function insertContractEvent(eventData: {
     eventData.gasUsed,
     eventData.gasPrice,
   ]
-  console.log('Timestamp conversion:', { original: eventData.blockTimestamp, converted: mysqlTimestamp });
 
   try {
     const [result] = await pool.execute(query, values)
