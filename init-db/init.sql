@@ -188,6 +188,42 @@ CREATE TABLE wiki_pages (
     UNIQUE KEY unique_slug (slug)
 );
 
+-- Contract events table - tracks specific function calls on project contracts
+CREATE TABLE contract_events (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    contract_address VARCHAR(42) NOT NULL,
+    function_name VARCHAR(50) NOT NULL,
+    transaction_hash VARCHAR(66) NOT NULL UNIQUE,
+    block_number BIGINT NOT NULL,
+    block_timestamp TIMESTAMP NOT NULL,
+    
+    -- Function parameters
+    from_address VARCHAR(42) NOT NULL,
+    to_address VARCHAR(42) NULL,
+    parent_id BIGINT NULL,
+    token_id BIGINT NULL,
+    new_token_id BIGINT NULL,
+    amount BIGINT NULL,
+    permission INT NULL,
+    mint_price BIGINT NULL,
+    
+    -- Transaction details
+    gas_used BIGINT NULL,
+    gas_price BIGINT NULL,
+    
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    
+    INDEX idx_contract_address (contract_address),
+    INDEX idx_function_name (function_name),
+    INDEX idx_transaction_hash (transaction_hash),
+    INDEX idx_block_number (block_number),
+    INDEX idx_block_timestamp (block_timestamp),
+    INDEX idx_from_address (from_address),
+    INDEX idx_token_id (token_id),
+    INDEX idx_parent_id (parent_id)
+);
+
 -- Indexing status table - tracks what blocks have been processed
 CREATE TABLE indexing_status (
     id INT AUTO_INCREMENT PRIMARY KEY,

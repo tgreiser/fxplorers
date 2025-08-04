@@ -17,8 +17,6 @@ export function getDatabaseConfig(): DatabaseConfig {
 export async function getConnection(): Promise<mysql.Pool> {
   if (!pool) {
     const config = getDatabaseConfig()
-    console.log(config)
-    
     pool = mysql.createPool({
       host: config.host,
       port: config.port,
@@ -149,4 +147,124 @@ export async function getProjectCount(): Promise<number> {
     console.error('❌ Error getting project count:', error)
     throw error
   }
-} 
+}
+
+// Helper function to insert a contract event
+export async function insertContractEvent(eventData: {
+  contractAddress: string
+  functionName: string
+  transactionHash: string
+  blockNumber: string
+  blockTimestamp: string
+  from: string
+  to?: string
+  tokenId?: string
+  gasUsed?: string
+  gasPrice?: string
+}): Promise<number> {
+  const pool = await getConnection()
+  
+  const query = `
+    INSERT INTO contract_events (
+      contract_address, function_name, transaction_hash, block_number, block_timestamp,
+      from_address, to_address, token_id, gas_used, gas_price
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON DUPLICATE KEY UPDATE
+      block_timestamp = VALUES(block_timestamp),
+      gas_used = VALUES(gas_used),
+      gas_price = VALUES(gas_price),
+      updated_at = CURRENT_TIMESTAMP
+  `
+
+  // Convert timestamp to MySQL format
+  const timestamp = Number(eventData.blockTimestamp)
+  const date = new Date(timestamp * 1000) // Convert seconds to milliseconds
+  const mysqlTimestamp = date.toISOString().slice(0, 19).replace('T', ' ')
+  
+  const values = [
+    eventData.contractAddress,
+    eventData.functionName,
+    eventData.transactionHash,
+    eventData.blockNumber,
+    mysqlTimestamp,
+    eventData.from,
+    eventData.to,
+    eventData.tokenId,
+    eventData.gasUsed,
+    eventData.gasPrice,
+  ]
+  console.log('Timestamp conversion:', { original: eventData.blockTimestamp, converted: mysqlTimestamp });
+
+  try {
+    const [result] = await pool.execute(query, values)
+    const insertResult = result as any
+    
+    if (insertResult.insertId) {
+      return insertResult.insertId
+    } else {
+      return 0
+    }
+  } catch (error) {
+    console.error('❌ Error inserting contract event:', error)
+    throw error
+  }
+}
+
+// Helper function to batch insert contract events for better performance
+export async function batchInsertContractEvents(events: Array<{
+  contractAddress: string
+  functionName: string
+  transactionHash: string
+  blockNumber: string
+  blockTimestamp: string
+  from: string
+  to?: string
+  tokenId?: string
+  gasUsed?: string
+  gasPrice?: string
+}>): Promise<number> {
+  if (events.length === 0) return 0
+  
+  const pool = await getConnection()
+  
+  const query = `
+    INSERT INTO contract_events (
+      contract_address, function_name, transaction_hash, block_number, block_timestamp,
+      from_address, to_address, token_id, gas_used, gas_price
+    ) VALUES ${events.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}
+    ON DUPLICATE KEY UPDATE
+      block_timestamp = VALUES(block_timestamp),
+      gas_used = VALUES(gas_used),
+      gas_price = VALUES(gas_price),
+      updated_at = CURRENT_TIMESTAMP
+  `
+
+  const values = events.flatMap(event => {
+    // Convert timestamp to MySQL format
+    const timestamp = Number(event.blockTimestamp)
+    const date = new Date(timestamp * 1000) // Convert seconds to milliseconds
+    const mysqlTimestamp = date.toISOString().slice(0, 19).replace('T', ' ')
+    
+    return [
+      event.contractAddress,
+      event.functionName,
+      event.transactionHash,
+      event.blockNumber,
+      mysqlTimestamp,
+      event.from,
+      event.to,
+      event.tokenId,
+      event.gasUsed,
+      event.gasPrice,
+    ]
+  })
+
+  try {
+    const [result] = await pool.execute(query, values)
+    const insertResult = result as any
+    return insertResult.affectedRows || 0
+  } catch (error) {
+    console.error('❌ Error batch inserting contract events:', error)
+    throw error
+  }
+}

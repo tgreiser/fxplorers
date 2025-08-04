@@ -5,7 +5,9 @@
     "scripts": {
       "build": "tsc",
       "start": "node dist/ingestion/src/fxhash-indexer.js",
-      "dev": "tsc && node dist/ingestion/src/fxhash-indexer.js"
+      "dev": "tsc && node dist/ingestion/src/fxhash-indexer.js",
+      "index-projects": "tsc && node dist/ingestion/src/fxhash-indexer.js",
+      "index-contracts": "tsc && node dist/ingestion/src/contract-indexer.js"
     },
     "dependencies": {
       "typescript": "^5.8.3",
