@@ -193,7 +193,7 @@ CREATE TABLE contract_events (
     id INT AUTO_INCREMENT PRIMARY KEY,
     contract_address VARCHAR(42) NOT NULL,
     function_name VARCHAR(50) NOT NULL,
-    transaction_hash VARCHAR(66) NOT NULL UNIQUE,
+    transaction_hash VARCHAR(66) NOT NULL,
     block_number BIGINT NOT NULL,
     block_timestamp TIMESTAMP NOT NULL,
     
@@ -221,7 +221,8 @@ CREATE TABLE contract_events (
     INDEX idx_block_timestamp (block_timestamp),
     INDEX idx_from_address (from_address),
     INDEX idx_token_id (token_id),
-    INDEX idx_parent_id (parent_id)
+    INDEX idx_parent_id (parent_id),
+    UNIQUE KEY unique_transaction_token (transaction_hash, token_id)
 );
 
 -- Indexing status table - tracks what blocks have been processed

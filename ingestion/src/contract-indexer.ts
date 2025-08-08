@@ -132,6 +132,7 @@ async function scanContractEvents(contractAddress: Address, fromBlock: bigint, t
         }
 
         let processedCount = 0
+        const processedTransactions = new Set<string>() // Track processed transactions to avoid duplicates
 
         // Process logs in smaller batches with rate limiting
         const BATCH_SIZE = 5 // Reduced batch size for processing
@@ -140,6 +141,11 @@ async function scanContractEvents(contractAddress: Address, fromBlock: bigint, t
 
             // Process batch with rate limiting
             const promises = batch.map(async (log) => {
+                // Skip if we've already processed this transaction
+                if (processedTransactions.has(log.transactionHash)) {
+                    console.log(`⏭️ Skipping already processed transaction: ${log.transactionHash}`)
+                    return 0
+                }
                 try {
                     // Get the transaction details with retry logic
                     let tx, receipt
@@ -188,9 +194,27 @@ async function scanContractEvents(contractAddress: Address, fromBlock: bigint, t
                         // Check if this is a batch transfer (multiple tokens)
                         functionName = 'batchMint'
                     }
-                    // Custom batchMint event signature we discovered
+                    // SeedFulfilled event signature - could be from batchMint or execute
                     else if (eventSignature === '0xee54cd279bede6cac79e08069d8021b5159ab3141574127e06d78822ba8a8355') {
-                        functionName = 'batchMint'
+                        // Check the transaction input to determine if this was an execute call
+                        try {
+                            const functionSignature = tx.input.slice(0, 10)
+                            console.log(`🔍 SeedFulfilled event detected, checking function signature: ${functionSignature}`)
+                            
+                            // Check if this is execute (0xe9ae5c53)
+                            if (functionSignature === '0xe9ae5c53') {
+                                console.log(`🎯 SeedFulfilled from execute function call!`)
+                                functionName = 'execute'
+                            }
+                            // If it's not execute, it's likely batchMint (which is already handled by Transfer events)
+                            else {
+                                console.log(`🎯 SeedFulfilled from batchMint function call (handled by Transfer events)`)
+                                functionName = 'batchMint'
+                            }
+                        } catch (e) {
+                            console.log(`⚠️ Could not decode function signature for SeedFulfilled event:`, e)
+                            functionName = 'batchMint' // Default for backward compatibility
+                        }
                     }
                     // Execute function event signature (single token mint)
                     else if (eventSignature === '0x03ec14d75c910d763ab7c70a90a965e1a1943a4b5c9c869c67bb221f37b1a2ae') {
@@ -260,13 +284,15 @@ async function scanContractEvents(contractAddress: Address, fromBlock: bigint, t
                             // Extract basic information from topics based on event type
                             switch (functionName) {
                                 case 'evolve':
-                                case 'evolveWithEveryone':
-                                    // For evolveWithEveryone, we might need to look at the transaction input
-                                    // or find the TokenEvolved event in the receipt
+                                    // For evolve, extract from TokenEvolved event topics
                                     if (log.topics.length >= 4) {
                                         eventData.parentId = BigInt(log.topics[2]).toString()
                                         eventData.newTokenId = BigInt(log.topics[3]).toString()
                                     }
+                                    break
+                                case 'evolveWithEveryone':
+                                    // For evolveWithEveryone, we'll get token IDs from SeedFulfilled events
+                                    // This is handled in the SeedFulfilled event processing section below
                                     break
                                 case 'regenerate':
                                     // TokenRegenerated: minter, oldTokenId, newTokenId
@@ -295,12 +321,16 @@ async function scanContractEvents(contractAddress: Address, fromBlock: bigint, t
                             }
                         }
 
-                        // For batchMint and execute, we need to look for SeedFulfilled events to get token IDs
-                        if (functionName === 'batchMint' || functionName === 'execute') {
+                        // For batchMint, execute, and evolveWithEveryone, we need to look for SeedFulfilled events to get token IDs
+                        if (functionName === 'batchMint' || functionName === 'execute' || functionName === 'evolveWithEveryone') {
                             const seedFulfilledTokenIds: string[] = []
+                            
+                            console.log(`🔍 Looking for SeedFulfilled events in transaction ${log.transactionHash}`)
+                            console.log(`📊 Transaction has ${receipt.logs.length} total logs`)
                             
                             // Look for SeedFulfilled events in the transaction receipt
                             for (const eventLog of receipt.logs) {
+                                console.log(`🔍 Checking log: ${eventLog.address} - topic[0]: ${eventLog.topics[0]}`)
                                 if (eventLog.address.toLowerCase() === contractAddress.toLowerCase()) {
                                     try {
                                         const seedFulfilledEvent = decodeEventLog({
@@ -321,7 +351,7 @@ async function scanContractEvents(contractAddress: Address, fromBlock: bigint, t
                                 }
                             }
                             
-                            // Create a separate record for each token in the batch/execute
+                            // Create a separate record for each token in the batch/execute/evolveWithEveryone
                             if (seedFulfilledTokenIds.length > 0) {
                                 console.log(`📊 Creating ${seedFulfilledTokenIds.length} records for ${functionName}`)
                                 
@@ -353,13 +383,17 @@ async function scanContractEvents(contractAddress: Address, fromBlock: bigint, t
                                     }
                                 }
                                 
+                                // Mark transaction as processed
+                                processedTransactions.add(log.transactionHash)
                                 return seedFulfilledTokenIds.length
                             } else {
                                 console.log(`⚠️ No SeedFulfilled events found for ${functionName}`)
+                                // Mark transaction as processed even if no SeedFulfilled events found
+                                processedTransactions.add(log.transactionHash)
                                 return 0
                             }
                         } else {
-                            // For other events, look for additional event data
+                            // For other events (evolve, regenerate, liquidate, lockMetadata), look for additional event data
                             for (const eventLog of receipt.logs) {
                                 if (eventLog.address.toLowerCase() === contractAddress.toLowerCase()) {
                                     try {
@@ -425,7 +459,7 @@ async function scanContractEvents(contractAddress: Address, fromBlock: bigint, t
                             }
                         }
 
-                        // Save to database (for non-batchMint events)
+                        // Save to database (for non-batchMint/execute/evolveWithEveryone events)
                         try {
                             await insertContractEvent(eventData)
                             discoveredEvents.push({
@@ -441,6 +475,8 @@ async function scanContractEvents(contractAddress: Address, fromBlock: bigint, t
                                 gasPrice: eventData.gasPrice ? BigInt(eventData.gasPrice) : undefined,
                             })
 
+                            // Mark transaction as processed
+                            processedTransactions.add(log.transactionHash)
                             console.log(`✅ Successfully processed ${functionName} event`)
                             return 1
                         } catch (dbError) {
