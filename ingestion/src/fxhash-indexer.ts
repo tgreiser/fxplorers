@@ -1,6 +1,6 @@
 import { http, createPublicClient, parseAbiItem, Address, decodeFunctionData, decodeEventLog } from 'viem'
 import { base } from 'viem/chains'
-import { insertProject, getConnection, closeConnection, getProjectCount } from './database.js'
+import { insertProject, getConnection, closeConnection, getProjectCount, createIndexerRun, updateIndexerRunProgress, completeIndexerRun, failIndexerRun, getLastProcessedBlock } from './database.js'
 import dotenv from 'dotenv'
 
 // Load environment variables
@@ -230,7 +230,8 @@ async function indexERC721Contracts() {
     console.log(`📋 Factory contract: ${FACTORY_CONTRACT_ADDRESS}`)
     console.log(`🌐 Chain: ${base.name} (${base.id})`)
     console.log(`⚙️ Configuration:`, SCAN_CONFIG)
-    console.log(`🎯 Expected: ~11 transactions starting from block ${SCAN_CONFIG.START_BLOCK}`)
+
+    let runId: number | null = null
 
     // Initialize database connection
     try {
@@ -243,12 +244,25 @@ async function indexERC721Contracts() {
     }
 
     try {
+        // Get the last processed block to resume from
+        const lastProcessedBlock = await getLastProcessedBlock('fxhash')
+        console.log(`📦 Resuming from block: ${lastProcessedBlock}`)
+
+        // Create a new indexer run
+        runId = await createIndexerRun({
+            indexerType: 'fxhash',
+            startBlock: lastProcessedBlock,
+            batchSize: Number(SCAN_CONFIG.BATCH_SIZE),
+            rpcDelayMs: 100, // Default delay for fxhash indexer
+            batchDelayMs: 100, // Default delay for fxhash indexer
+        })
+
         // Get the latest block number
         const latestBlock = await client.getBlockNumber()
         console.log(`📦 Latest block: ${latestBlock}`)
 
-        // Use the known starting block
-        const startBlock = SCAN_CONFIG.START_BLOCK
+        // Use the last processed block as starting point
+        const startBlock = lastProcessedBlock
 
         console.log(`🚀 Starting scan from block ${startBlock} to ${latestBlock}`)
         console.log(`📊 Total blocks to scan: ${latestBlock - startBlock}`)
@@ -264,6 +278,15 @@ async function indexERC721Contracts() {
 
             const processed = await scanBlockRange(currentBlock, toBlock)
             totalProcessed += processed
+
+            // Update progress in database
+            if (runId) {
+                await updateIndexerRunProgress(runId, {
+                    lastProcessedBlock: toBlock,
+                    totalEventsProcessed: discoveredContracts.length,
+                    totalTransactionsProcessed: totalProcessed,
+                })
+            }
 
             currentBlock = toBlock + 1n
 
@@ -282,12 +305,31 @@ async function indexERC721Contracts() {
         console.log(`   Total projects in database: ${finalCount}`)
         console.log(`   New projects added this run: ${discoveredContracts.length}`)
 
+        // Complete the indexer run
+        if (runId) {
+            await completeIndexerRun(runId, currentBlock, {
+                totalEventsProcessed: discoveredContracts.length,
+                totalTransactionsProcessed: totalProcessed,
+                eventsByFunction: { 'launchTokenAndCreateProject': discoveredContracts.length },
+            })
+        }
+
         // Close database connection
         await closeConnection()
         console.log('🔌 Database connection closed')
 
     } catch (error) {
         console.error('❌ Error during indexing:', error)
+        
+        // Mark the run as failed
+        if (runId) {
+            try {
+                await failIndexerRun(runId, error instanceof Error ? error.message : String(error))
+            } catch (failError) {
+                console.error('❌ Error marking run as failed:', failError)
+            }
+        }
+        
         // Ensure database connection is closed even on error
         try {
             await closeConnection()

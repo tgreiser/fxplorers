@@ -236,6 +236,43 @@ CREATE TABLE indexing_status (
     INDEX idx_contract_address (contract_address)
 );
 
+-- Indexer runs table - tracks detailed progress and statistics for each indexer run
+CREATE TABLE indexer_runs (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    indexer_type ENUM('fxhash', 'contract') NOT NULL,
+    start_block BIGINT NOT NULL,
+    end_block BIGINT NULL,
+    last_processed_block BIGINT NOT NULL,
+    
+    -- Statistics
+    total_events_processed INT DEFAULT 0,
+    total_transactions_processed INT DEFAULT 0,
+    events_by_function JSON NULL, -- Store breakdown like {"evolve": 10, "mint": 5}
+    
+    -- Status and timing
+    status ENUM('running', 'completed', 'failed', 'interrupted') DEFAULT 'running',
+    started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    completed_at TIMESTAMP NULL,
+    duration_seconds INT NULL,
+    
+    -- Error tracking
+    error_message TEXT NULL,
+    retry_count INT DEFAULT 0,
+    
+    -- Configuration used
+    batch_size INT NOT NULL,
+    rpc_delay_ms INT NOT NULL,
+    batch_delay_ms INT NOT NULL,
+    
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    
+    INDEX idx_indexer_type (indexer_type),
+    INDEX idx_status (status),
+    INDEX idx_started_at (started_at),
+    INDEX idx_last_processed_block (last_processed_block)
+);
+
 -- Insert initial contract addresses to monitor
 -- You'll need to replace these with actual fxhash contract addresses
 INSERT INTO indexing_status (contract_address, last_indexed_block) VALUES

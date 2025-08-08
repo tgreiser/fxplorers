@@ -9,7 +9,8 @@
       "index-projects": "tsc && node dist/ingestion/src/fxhash-indexer.js",
       "index-contracts": "tsc && node dist/ingestion/src/contract-indexer.js",
       "index-contract": "tsc && node dist/ingestion/src/contract-indexer.js --project-id=",
-      "index-contract-by-id": "tsc && node dist/ingestion/src/contract-indexer.js --project-id=11"
+      "index-contract-by-id": "tsc && node dist/ingestion/src/contract-indexer.js --project-id=11",
+      "stats": "tsc && node dist/ingestion/src/indexer-stats.js"
     },
     "dependencies": {
       "typescript": "^5.8.3",

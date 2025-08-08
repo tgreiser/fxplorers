@@ -267,3 +267,214 @@ export async function batchInsertContractEvents(events: Array<{
     throw error
   }
 }
+
+// Indexer run management functions
+
+// Create a new indexer run
+export async function createIndexerRun(runData: {
+  indexerType: 'fxhash' | 'contract'
+  startBlock: bigint
+  batchSize: number
+  rpcDelayMs: number
+  batchDelayMs: number
+}): Promise<number> {
+  const pool = await getConnection()
+  
+  const query = `
+    INSERT INTO indexer_runs (
+      indexer_type, start_block, last_processed_block, batch_size, rpc_delay_ms, batch_delay_ms
+    ) VALUES (?, ?, ?, ?, ?, ?)
+  `
+
+  const values = [
+    runData.indexerType,
+    runData.startBlock.toString(),
+    runData.startBlock.toString(), // Initially same as start block
+    runData.batchSize,
+    runData.rpcDelayMs,
+    runData.batchDelayMs,
+  ]
+
+  try {
+    const [result] = await pool.execute(query, values)
+    const insertResult = result as mysql.ResultSetHeader
+    console.log(`✅ Created indexer run with ID: ${insertResult.insertId}`)
+    return insertResult.insertId
+  } catch (error) {
+    console.error('❌ Error creating indexer run:', error)
+    throw error
+  }
+}
+
+// Update indexer run progress
+export async function updateIndexerRunProgress(runId: number, updateData: {
+  lastProcessedBlock: bigint
+  totalEventsProcessed?: number
+  totalTransactionsProcessed?: number
+  eventsByFunction?: Record<string, number>
+}): Promise<void> {
+  const pool = await getConnection()
+  
+  const query = `
+    UPDATE indexer_runs 
+    SET last_processed_block = ?, 
+        total_events_processed = COALESCE(?, total_events_processed),
+        total_transactions_processed = COALESCE(?, total_transactions_processed),
+        events_by_function = COALESCE(?, events_by_function),
+        updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `
+
+  const values = [
+    updateData.lastProcessedBlock.toString(),
+    updateData.totalEventsProcessed,
+    updateData.totalTransactionsProcessed,
+    updateData.eventsByFunction ? JSON.stringify(updateData.eventsByFunction) : null,
+    runId,
+  ]
+
+  try {
+    await pool.execute(query, values)
+  } catch (error) {
+    console.error('❌ Error updating indexer run progress:', error)
+    throw error
+  }
+}
+
+// Complete an indexer run
+export async function completeIndexerRun(runId: number, endBlock: bigint, finalStats: {
+  totalEventsProcessed: number
+  totalTransactionsProcessed: number
+  eventsByFunction: Record<string, number>
+}): Promise<void> {
+  const pool = await getConnection()
+  
+  const query = `
+    UPDATE indexer_runs 
+    SET end_block = ?,
+        last_processed_block = ?,
+        total_events_processed = ?,
+        total_transactions_processed = ?,
+        events_by_function = ?,
+        status = 'completed',
+        completed_at = CURRENT_TIMESTAMP,
+        duration_seconds = TIMESTAMPDIFF(SECOND, started_at, CURRENT_TIMESTAMP),
+        updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `
+
+  const values = [
+    endBlock.toString(),
+    endBlock.toString(),
+    finalStats.totalEventsProcessed,
+    finalStats.totalTransactionsProcessed,
+    JSON.stringify(finalStats.eventsByFunction),
+    runId,
+  ]
+
+  try {
+    await pool.execute(query, values)
+    console.log(`✅ Completed indexer run ${runId}`)
+  } catch (error) {
+    console.error('❌ Error completing indexer run:', error)
+    throw error
+  }
+}
+
+// Mark an indexer run as failed
+export async function failIndexerRun(runId: number, errorMessage: string): Promise<void> {
+  const pool = await getConnection()
+  
+  const query = `
+    UPDATE indexer_runs 
+    SET status = 'failed',
+        error_message = ?,
+        completed_at = CURRENT_TIMESTAMP,
+        duration_seconds = TIMESTAMPDIFF(SECOND, started_at, CURRENT_TIMESTAMP),
+        updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+  `
+
+  try {
+    await pool.execute(query, [errorMessage, runId])
+    console.log(`❌ Marked indexer run ${runId} as failed`)
+  } catch (error) {
+    console.error('❌ Error marking indexer run as failed:', error)
+    throw error
+  }
+}
+
+// Get the last processed block for an indexer type
+export async function getLastProcessedBlock(indexerType: 'fxhash' | 'contract'): Promise<bigint> {
+  const pool = await getConnection()
+  
+  const query = `
+    SELECT last_processed_block 
+    FROM indexer_runs 
+    WHERE indexer_type = ? AND status = 'completed'
+    ORDER BY completed_at DESC 
+    LIMIT 1
+  `
+
+  try {
+    const [rows] = await pool.execute(query, [indexerType])
+    const result = rows as any[]
+    
+    if (result.length > 0) {
+      return BigInt(result[0].last_processed_block)
+    }
+    
+    // If no completed runs found, return 0 or a default start block
+    return indexerType === 'fxhash' ? 32305810n : 32305810n // Default start blocks
+  } catch (error) {
+    console.error('❌ Error getting last processed block:', error)
+    throw error
+  }
+}
+
+// Get indexer run statistics
+export async function getIndexerRunStats(indexerType: 'fxhash' | 'contract', limit: number = 10): Promise<Array<{
+  id: number
+  startBlock: bigint
+  endBlock: bigint | null
+  lastProcessedBlock: bigint
+  totalEventsProcessed: number
+  totalTransactionsProcessed: number
+  status: string
+  startedAt: Date
+  completedAt: Date | null
+  durationSeconds: number | null
+}>> {
+  const pool = await getConnection()
+  
+  const query = `
+    SELECT id, start_block, end_block, last_processed_block, 
+           total_events_processed, total_transactions_processed, status,
+           started_at, completed_at, duration_seconds
+    FROM indexer_runs 
+    WHERE indexer_type = ?
+    ORDER BY started_at DESC 
+    LIMIT ?
+  `
+
+  try {
+    const [rows] = await pool.execute(query, [indexerType, limit])
+    const result = rows as any[]
+    
+    return result.map(row => ({
+      id: row.id,
+      startBlock: BigInt(row.start_block),
+      endBlock: row.end_block ? BigInt(row.end_block) : null,
+      lastProcessedBlock: BigInt(row.last_processed_block),
+      totalEventsProcessed: row.total_events_processed || 0,
+      totalTransactionsProcessed: row.total_transactions_processed || 0,
+      status: row.status,
+      startedAt: row.started_at,
+      completedAt: row.completed_at,
+      durationSeconds: row.duration_seconds,
+    }))
+  } catch (error) {
+    console.error('❌ Error getting indexer run stats:', error)
+    throw error
+  }
+}

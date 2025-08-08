@@ -1,6 +1,6 @@
 import { http, createPublicClient, parseAbiItem, Address, decodeEventLog } from 'viem'
 import { base } from 'viem/chains'
-import { getConnection, closeConnection, getProjectCount, insertContractEvent } from './database.js'
+import { getConnection, closeConnection, getProjectCount, insertContractEvent, createIndexerRun, updateIndexerRunProgress, completeIndexerRun, failIndexerRun, getLastProcessedBlock } from './database.js'
 import dotenv from 'dotenv'
 
 // Load environment variables
@@ -517,6 +517,8 @@ async function indexContractEvents() {
     console.log(`🌐 Chain: ${base.name} (${base.id})`)
     console.log(`⚙️ Configuration:`, SCAN_CONFIG)
 
+    let runId: number | null = null
+
     // Initialize database connection
     try {
         await getConnection()
@@ -528,6 +530,19 @@ async function indexContractEvents() {
     }
 
     try {
+        // Get the last processed block to resume from
+        const lastProcessedBlock = await getLastProcessedBlock('contract')
+        console.log(`📦 Resuming from block: ${lastProcessedBlock}`)
+
+        // Create a new indexer run
+        runId = await createIndexerRun({
+            indexerType: 'contract',
+            startBlock: lastProcessedBlock,
+            batchSize: Number(SCAN_CONFIG.BATCH_SIZE),
+            rpcDelayMs: SCAN_CONFIG.RPC_DELAY_MS,
+            batchDelayMs: SCAN_CONFIG.BATCH_DELAY_MS,
+        })
+
         // Get all project contract addresses from the database
         const projectContracts = await getProjectContracts()
         console.log(`📋 Found ${projectContracts.length} project contracts to monitor`)
@@ -542,46 +557,69 @@ async function indexContractEvents() {
         console.log(`📦 Latest block: ${latestBlock}`)
 
         let totalProcessed = 0
+        let totalEvents = 0
+        let currentBlock = lastProcessedBlock
+        const functionSummary: Record<string, number> = {}
 
         // Scan each contract
         for (const contract of projectContracts) {
-            console.log(`\n🎯 Scanning contract: ${contract.address} (starting from block ${contract.startBlock})`)
+            console.log(`\n🎯 Scanning contract: ${contract.address} (starting from block ${Math.max(Number(currentBlock), Number(contract.startBlock))})`)
             
-            let currentBlock = contract.startBlock
+            let contractStartBlock = BigInt(Math.max(Number(currentBlock), Number(contract.startBlock)))
 
             // Scan in batches for this contract
-            while (currentBlock < latestBlock) {
-                const toBlock = currentBlock + SCAN_CONFIG.BATCH_SIZE > latestBlock
+            while (contractStartBlock < latestBlock) {
+                const toBlock = contractStartBlock + SCAN_CONFIG.BATCH_SIZE > latestBlock
                     ? latestBlock
-                    : currentBlock + SCAN_CONFIG.BATCH_SIZE
+                    : contractStartBlock + SCAN_CONFIG.BATCH_SIZE
 
-                const processed = await scanContractEvents(contract.address, currentBlock, toBlock)
+                const processed = await scanContractEvents(contract.address, contractStartBlock, toBlock)
                 totalProcessed += processed
 
-                currentBlock = toBlock + 1n
+                // Update progress in database
+                if (runId) {
+                    await updateIndexerRunProgress(runId, {
+                        lastProcessedBlock: toBlock,
+                        totalEventsProcessed: totalEvents,
+                        totalTransactionsProcessed: totalProcessed,
+                        eventsByFunction: functionSummary,
+                    })
+                }
+
+                contractStartBlock = toBlock + 1n
+                currentBlock = toBlock
 
                 // Progress update
-                const progress = ((currentBlock - contract.startBlock) * 100n / (latestBlock - contract.startBlock))
-                console.log(`📈 Progress: ${progress}% (${currentBlock}/${latestBlock})`)
+                const progress = ((contractStartBlock - lastProcessedBlock) * 100n / (latestBlock - lastProcessedBlock))
+                console.log(`📈 Progress: ${progress}% (${contractStartBlock}/${latestBlock})`)
                 
                 // Add delay between batches to avoid rate limiting
                 await new Promise(resolve => setTimeout(resolve, SCAN_CONFIG.BATCH_DELAY_MS))
             }
         }
 
+        // Update function summary from discovered events
+        discoveredEvents.forEach(event => {
+            functionSummary[event.functionName] = (functionSummary[event.functionName] || 0) + 1
+        })
+        totalEvents = discoveredEvents.length
+
         console.log(`\n📈 Contract event indexing complete!`)
         console.log(`🎯 Found ${discoveredEvents.length} contract events`)
         console.log(`📊 Total transactions processed: ${totalProcessed}`)
 
-        // Summary by function type
-        const functionSummary = discoveredEvents.reduce((acc, event) => {
-            acc[event.functionName] = (acc[event.functionName] || 0) + 1
-            return acc
-        }, {} as Record<string, number>)
-
         console.log(`📊 Events by function:`)
         for (const [functionName, count] of Object.entries(functionSummary)) {
             console.log(`   ${functionName}: ${count}`)
+        }
+
+        // Complete the indexer run
+        if (runId) {
+            await completeIndexerRun(runId, currentBlock, {
+                totalEventsProcessed: totalEvents,
+                totalTransactionsProcessed: totalProcessed,
+                eventsByFunction: functionSummary,
+            })
         }
 
         // Close database connection
@@ -590,6 +628,16 @@ async function indexContractEvents() {
 
     } catch (error) {
         console.error('❌ Error during indexing:', error)
+        
+        // Mark the run as failed
+        if (runId) {
+            try {
+                await failIndexerRun(runId, error instanceof Error ? error.message : String(error))
+            } catch (failError) {
+                console.error('❌ Error marking run as failed:', failError)
+            }
+        }
+        
         // Ensure database connection is closed even on error
         try {
             await closeConnection()
